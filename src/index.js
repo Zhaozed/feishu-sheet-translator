@@ -1394,8 +1394,69 @@ async function readSheetColumnCount(spreadsheetToken, sheetId) {
 // already have landed server-side, and a blind retry would insert twice. So
 // before every retry we verify through the sheet's column count that the
 // insert actually happened, and treat a verified insert as success.
+// Append blank column(s) at the end of the sheet so the new blank column lands
+// exactly at `atIndex`. Used when `atIndex` is at/after the sheet's current
+// column count, where the insert API rejects endIndex > column count. Like
+// insertEmptyColumn, this is idempotency-safe: on transient errors we verify
+// the appended column count before retrying.
+async function appendEmptyColumn(spreadsheetToken, sheetId, length, countBefore) {
+  let lastError;
+  for (let attempt = 1; attempt <= TRANSIENT_RETRY_COUNT; attempt += 1) {
+    try {
+      const response = await client.request({
+        method: "POST",
+        url: `https://open.feishu.cn/open-apis/sheets/v2/spreadsheets/${spreadsheetToken}/dimension_range`,
+        data: {
+          dimension: {
+            sheetId,
+            majorDimension: "COLUMNS",
+            length,
+          },
+        },
+      });
+      if (response.code !== 0) {
+        throw new Error(`增加列失败：${response.msg || response.code}`);
+      }
+      return;
+    } catch (error) {
+      lastError = error;
+      if (!isTransientNetworkError(error)) {
+        throw error;
+      }
+      let landed = false;
+      try {
+        landed =
+          (await readSheetColumnCount(spreadsheetToken, sheetId)) ===
+          countBefore + length;
+      } catch {
+        // Cannot verify the column count; fall through and retry with backoff.
+      }
+      if (landed) {
+        return;
+      }
+      if (attempt === TRANSIENT_RETRY_COUNT) {
+        throw error;
+      }
+      console.warn(
+        `[网络重试] 增加列（追加 ${length} 列），第${attempt}次失败`,
+        error.message,
+      );
+      await new Promise((resolve) => setTimeout(resolve, attempt * 500));
+    }
+  }
+  throw lastError;
+}
+
 async function insertEmptyColumn(spreadsheetToken, sheetId, atIndex) {
   const countBefore = await readSheetColumnCount(spreadsheetToken, sheetId);
+  if (atIndex >= countBefore) {
+    return appendEmptyColumn(
+      spreadsheetToken,
+      sheetId,
+      atIndex - countBefore + 1,
+      countBefore,
+    );
+  }
   let lastError;
   for (let attempt = 1; attempt <= TRANSIENT_RETRY_COUNT; attempt += 1) {
     try {
