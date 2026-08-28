@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  analyzeLanguageGroups,
   buildLanguageHeader,
+  buildLanguageSuffixForSheet,
+  extractLanguageHeaderParts,
   extractLanguageTagFromHeader,
   getLanguageCellValue,
   getLanguageSelfName,
@@ -165,4 +168,157 @@ test("语言选择器键直接使用自名，不做模型翻译", () => {
   assert.equal(getLanguageSelfName("desc_i18n"), null);
   assert.equal(getLanguageSelfName(""), null);
   assert.equal(getLanguageSelfName(null), null);
+});
+
+test("zh 家族别名解析为台湾/香港/澳门区域标签", () => {
+  const cases = {
+    tw: "zh-TW",
+    tw_TW: "zh-TW",
+    hk: "zh-HK",
+    hk_HK: "zh-HK",
+    mo: "zh-MO",
+    mo_MO: "zh-MO",
+    title_ft_tw: "zh-TW",
+    "title_ft-TW": "zh-TW",
+    ft_TW: "zh-TW",
+    hant_HK: "zh-HK",
+    zh_tw: "zh-TW",
+    nan_tw: "nan-TW",
+  };
+  for (const [header, expected] of Object.entries(cases)) {
+    assert.equal(
+      extractLanguageTagFromHeader(header),
+      expected,
+      `${header} 应解析为 ${expected}`,
+    );
+  }
+  // 香港列不应被当作 ISO 639-1 的 Twi(tw)，澳门同理
+  assert.equal(isSourceLanguageTag("zh-TW"), false);
+  assert.equal(isSourceLanguageTag("zh-HK"), false);
+});
+
+test("analyzeLanguageGroups 按字段组拆分真实表头", () => {
+  const headersFrom = (csv) =>
+    csv.split(",").map((header) => header.trim().replace(/^"|"$/g, ""));
+  const resolver = {
+    getLanguageTag: (header) => extractLanguageTagFromHeader(header),
+    isSourceLanguageTag,
+  };
+  const groupSummary = (groups) =>
+    groups.map((group) => ({
+      field: group.field,
+      sourceColumn: group.sourceColumn,
+      lastLanguageColumn: group.lastLanguageColumn,
+      tags: group.columns.map((column) => column.tag),
+    }));
+
+  // title_* + content_* 两组；各组的 title_ft_TW / content_ft_TW 是 zh-TW
+  const article = groupSummary(
+    analyzeLanguageGroups(
+      headersFrom(
+        "pro_id,title_zh,title_en,title_ft,title_ft_TW,content_zh,content_en,content_ft,content_ft_TW,category",
+      ),
+      1,
+      resolver,
+    ).groups,
+  );
+  assert.deepEqual(article, [
+    {
+      field: "title",
+      sourceColumn: 1,
+      lastLanguageColumn: 4,
+      tags: ["en", "zh-Hant", "zh-TW"],
+    },
+    {
+      field: "content",
+      sourceColumn: 5,
+      lastLanguageColumn: 8,
+      tags: ["en", "zh-Hant", "zh-TW"],
+    },
+  ]);
+
+  // pair 裸码单组：hk_HK / tw_TW 解析为 zh-HK / zh-TW
+  const answerrole = groupSummary(
+    analyzeLanguageGroups(
+      headersFrom("role,zh_CN,en_US,hk_HK,nl_NL,tw_TW"),
+      1,
+      resolver,
+    ).groups,
+  );
+  assert.deepEqual(answerrole, [
+    {
+      field: "",
+      sourceColumn: 1,
+      lastLanguageColumn: 5,
+      tags: ["en-US", "zh-HK", "nl-NL", "zh-TW"],
+    },
+  ]);
+
+  // name + condition 两组；末尾孤立裸列 ft-TW 没有同组源列，应被丢弃
+  const novice = groupSummary(
+    analyzeLanguageGroups(
+      headersFrom(
+        "id,status,name_zh,name_en,name_ft,medal_id,condition_zh,condition_en,condition_ft,ft-TW",
+      ),
+      2,
+      resolver,
+    ).groups,
+  );
+  assert.deepEqual(novice, [
+    {
+      field: "name",
+      sourceColumn: 2,
+      lastLanguageColumn: 4,
+      tags: ["en", "zh-Hant"],
+    },
+    {
+      field: "condition",
+      sourceColumn: 6,
+      lastLanguageColumn: 8,
+      tags: ["en", "zh-Hant"],
+    },
+  ]);
+
+  // title 组已有 zh-TW（复用），link 组没有 → 新建 link_*_TW
+  const protocol = groupSummary(
+    analyzeLanguageGroups(
+      headersFrom(
+        "pro_id,title_zh,title_en,title_ft,title_ft-TW,link_zh,link_en,link_ft,",
+      ),
+      1,
+      resolver,
+    ).groups,
+  );
+  assert.deepEqual(protocol, [
+    {
+      field: "title",
+      sourceColumn: 1,
+      lastLanguageColumn: 4,
+      tags: ["en", "zh-Hant", "zh-TW"],
+    },
+    {
+      field: "link",
+      sourceColumn: 5,
+      lastLanguageColumn: 7,
+      tags: ["en", "zh-Hant"],
+    },
+  ]);
+});
+
+test("buildLanguageSuffixForSheet 沿用组内家族前缀", () => {
+  const familyGroup = {
+    columns: [
+      { parts: extractLanguageHeaderParts("title_ft") },
+      { parts: extractLanguageHeaderParts("title_en") },
+    ],
+  };
+  const plainGroup = {
+    columns: [{ parts: extractLanguageHeaderParts("name_en") }],
+  };
+  assert.equal(buildLanguageSuffixForSheet(familyGroup, "zh-TW"), "ft_TW");
+  assert.equal(buildLanguageSuffixForSheet(familyGroup, "zh-HK"), "ft_HK");
+  assert.equal(buildLanguageSuffixForSheet(familyGroup, "zh-Hant"), "ft");
+  assert.equal(buildLanguageSuffixForSheet(plainGroup, "zh-TW"), "zh_tw");
+  assert.equal(buildLanguageSuffixForSheet(plainGroup, "fr"), "fr");
+  assert.equal(buildLanguageSuffixForSheet(plainGroup, "pt-BR"), "pt_br");
 });
