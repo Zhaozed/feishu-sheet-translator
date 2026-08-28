@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import {
   analyzeLanguageGroups,
   buildLanguageHeader,
+  countColumnShift,
   buildLanguageHeaderForSheet,
   buildLanguageSuffixForSheet,
   extractLanguageHeaderParts,
@@ -1375,29 +1376,73 @@ async function writeRangesInChunks(spreadsheetToken, valueRanges, chunkSize = 10
   }
 }
 
+async function readSheetColumnCount(spreadsheetToken, sheetId) {
+  const sheets = await querySheets(spreadsheetToken);
+  return (
+    sheets.find((sheet) => sheet.sheet_id === sheetId)?.grid_properties
+      ?.column_count ??
+    sheets[0]?.grid_properties?.column_count ??
+    0
+  );
+}
+
 // Insert one blank column at 0-based `atIndex` (columns at/after it shift
 // right). Used to place a new language column at the end of its field group
 // instead of appending at the far right of the sheet.
+//
+// Column insertion is not idempotent: a lost response (ECONNRESET etc.) could
+// already have landed server-side, and a blind retry would insert twice. So
+// before every retry we verify through the sheet's column count that the
+// insert actually happened, and treat a verified insert as success.
 async function insertEmptyColumn(spreadsheetToken, sheetId, atIndex) {
-  const response = await withTransientRetry(
-    () => client.request({
-      method: "POST",
-      url: `https://open.feishu.cn/open-apis/sheets/v2/spreadsheets/${spreadsheetToken}/insert_dimension_range`,
-      data: {
-        dimension: {
-          sheetId,
-          majorDimension: "COLUMNS",
-          startIndex: atIndex,
-          endIndex: atIndex + 1,
+  const countBefore = await readSheetColumnCount(spreadsheetToken, sheetId);
+  let lastError;
+  for (let attempt = 1; attempt <= TRANSIENT_RETRY_COUNT; attempt += 1) {
+    try {
+      const response = await client.request({
+        method: "POST",
+        url: `https://open.feishu.cn/open-apis/sheets/v2/spreadsheets/${spreadsheetToken}/insert_dimension_range`,
+        data: {
+          dimension: {
+            sheetId,
+            majorDimension: "COLUMNS",
+            startIndex: atIndex,
+            endIndex: atIndex + 1,
+          },
+          inheritStyle: true,
         },
-        inheritStyle: true,
-      },
-    }),
-    `插入列（第${atIndex + 1}列前）`,
-  );
-  if (response.code !== 0) {
-    throw new Error(`插入列失败：${response.msg || response.code}`);
+      });
+      if (response.code !== 0) {
+        throw new Error(`插入列失败：${response.msg || response.code}`);
+      }
+      return;
+    } catch (error) {
+      lastError = error;
+      if (!isTransientNetworkError(error)) {
+        throw error;
+      }
+      let landed = false;
+      try {
+        landed =
+          (await readSheetColumnCount(spreadsheetToken, sheetId)) ===
+          countBefore + 1;
+      } catch {
+        // Cannot verify the column count; fall through and retry with backoff.
+      }
+      if (landed) {
+        return;
+      }
+      if (attempt === TRANSIENT_RETRY_COUNT) {
+        throw error;
+      }
+      console.warn(
+        `[网络重试] 插入列（第${atIndex + 1}列前），第${attempt}次失败`,
+        error.message,
+      );
+      await new Promise((resolve) => setTimeout(resolve, attempt * 500));
+    }
   }
+  throw lastError;
 }
 
 function formatFeishuError(error) {
@@ -2810,11 +2855,13 @@ async function executeSingleFullTableTranslation(messageId, taskInput, quiet = f
 
     // Detect source edits made while the translation was in flight. The
     // source column may itself have been shifted right by insertions that
-    // landed before it (e.g. a `title` group inserted right before
-    // `content_zh`).
-    const sourceShift = task.insertPositions.filter(
-      (position) => position < groupTask.group.sourceColumn,
-    ).length;
+    // landed at-or-before it (e.g. a `title` group inserted right after the
+    // previous block's last language column, which lands exactly on
+    // `title_zh` and pushes it one column right).
+    const sourceShift = countColumnShift(
+      task.insertPositions,
+      groupTask.group.sourceColumn,
+    );
     const sourceColumnLetters = columnIndexToLetters(
       groupTask.group.sourceColumn + sourceShift,
     );

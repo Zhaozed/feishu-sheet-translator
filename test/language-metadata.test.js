@@ -8,6 +8,7 @@ import {
   extractLanguageTagFromHeader,
   getLanguageCellValue,
   getLanguageSelfName,
+  countColumnShift,
   inferLanguageHeaderFormatter,
   isLanguageMetadataRow,
   isSourceLanguageTag,
@@ -368,4 +369,13 @@ test("buildLanguageSuffixForSheet 沿用组内家族前缀", () => {
   assert.equal(buildLanguageSuffixForSheet(plainGroup, "zh-TW"), "zh_tw");
   assert.equal(buildLanguageSuffixForSheet(plainGroup, "fr"), "fr");
   assert.equal(buildLanguageSuffixForSheet(plainGroup, "pt-BR"), "pt_br");
+});
+
+test("countColumnShift 计算已有列被新增列右移的位数", () => {
+  // 在源列同位置插入（title 块紧贴上一块末尾）会把源列右移一位
+  assert.equal(countColumnShift([26, 49], 26), 1);
+  assert.equal(countColumnShift([26, 49], 3), 0);
+  assert.equal(countColumnShift([25, 49], 26), 1);
+  assert.equal(countColumnShift([25, 49], 25), 1);
+  assert.equal(countColumnShift([], 5), 0);
 });

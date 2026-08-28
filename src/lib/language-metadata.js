@@ -486,3 +486,14 @@ export function getLanguageSelfName(sourceKey) {
   if (!RB_SET_LAN_KEY_PATTERN.test(key)) return null;
   return RB_SET_LAN_SELF_NAMES[key.toLowerCase()] ?? null;
 }
+
+// Number of newly inserted columns that land at-or-before `columnIndex`.
+// Inserting a column at position p moves every existing column at index >= p
+// right by one, so an existing column that originally sat at `columnIndex`
+// ends up at `columnIndex + countColumnShift(insertPositions, columnIndex)`.
+// Note this differs from where a *new* column inserted at `columnIndex` ends
+// up: its own insert does not shift itself, so only strictly-smaller insert
+// positions count for that case.
+export function countColumnShift(insertPositions, columnIndex) {
+  return insertPositions.filter((position) => position <= columnIndex).length;
+}
