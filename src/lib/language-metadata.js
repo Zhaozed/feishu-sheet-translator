@@ -74,8 +74,12 @@ function isKnownBaseCode(token) {
   return KNOWN_LANGUAGE_BASE_CODES.has(token);
 }
 
+// Region subtags must be exactly two letters (ISO 3166-1 alpha-2, e.g. br in
+// `pt_br`, TW in `ft_TW`). Requiring exactly two letters prevents common
+// non-language field names such as `is_new` / `is_card` from being mistaken
+// for a `base_region` language pair (`is` + `new`).
 function isRegionSubtag(token) {
-  return /^[a-z]{2}$/.test(token) || /^[a-z0-9]{3}$/i.test(token);
+  return /^[a-z]{2}$/.test(token);
 }
 
 function composeTag(base, region) {
@@ -416,6 +420,36 @@ export function analyzeLanguageGroups(headers, sourceIndex, resolvers = {}) {
       lastLanguageColumn: Math.max(...languages.map((item) => item.index)),
     });
   }
+
+  // A group can contain a stray duplicate column far away from its main block
+  // (e.g. a leftover `title_th` after unrelated meta columns). Using the
+  // furthest member as `lastLanguageColumn` would drag a brand-new column to
+  // the sheet end; instead prefer the end of the contiguous run that contains
+  // the source column. Fall back to the furthest member when the run end would
+  // land inside another group's columns (interleaved layouts like
+  // title_zh,title_en,content_zh,content_en,title_ft,content_ft).
+  if (!singleGroupStyle) {
+    const occupied = new Map();
+    for (const group of groups) {
+      occupied.set(group.sourceColumn, group.field);
+      for (const column of group.columns) occupied.set(column.index, group.field);
+    }
+    for (const group of groups) {
+      const members = new Set([
+        group.sourceColumn,
+        ...group.columns.map((column) => column.index),
+      ]);
+      let runEnd = group.sourceColumn;
+      while (members.has(runEnd + 1)) runEnd += 1;
+      const candidate = runEnd + 1;
+      const blockedByOtherGroup =
+        occupied.has(candidate) && occupied.get(candidate) !== group.field;
+      if (!blockedByOtherGroup) {
+        group.lastLanguageColumn = runEnd;
+      }
+    }
+  }
+
   groups.sort((a, b) => a.sourceColumn - b.sourceColumn);
   return { style, groups };
 }

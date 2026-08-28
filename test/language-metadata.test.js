@@ -82,6 +82,14 @@ test("非语言列不应被误识别", () => {
     "english",
     "简体中文",
     "繁体中文",
+    "is_new",
+    "is_card",
+    "is_recommend_card",
+    "opt_count",
+    "recommend_opt",
+    "loona_control_order",
+    "cover_rive",
+    "card_sort",
     "",
   ];
   for (const header of nonLanguage) {
@@ -303,6 +311,45 @@ test("analyzeLanguageGroups 按字段组拆分真实表头", () => {
       tags: ["en", "zh-Hant"],
     },
   ]);
+});
+
+test("analyzeLanguageGroups 远端孤立同名列不拖动插入位置到表尾", () => {
+  const headersFrom = (csv) =>
+    csv.split(",").map((header) => header.trim().replace(/^"|"$/g, ""));
+  const resolver = {
+    getLanguageTag: (header) => extractLanguageTagFromHeader(header),
+    isSourceLanguageTag,
+  };
+  // title 主体在 7..10，末尾 13 处有一个遗留的 title_th 孤列；新列应插到
+  // title 主体之后（lastLanguageColumn=10，插入第 11 列），而不是被拖到表尾。
+  const result = analyzeLanguageGroups(
+    headersFrom(
+      "intent,opt_count,zh,en,ja,th,intent_id,title_zh,title_en,title_ft,title_th,category,hebing,title_th",
+    ),
+    2,
+    resolver,
+  );
+  const byField = Object.fromEntries(
+    result.groups.map((group) => [group.field, group.lastLanguageColumn]),
+  );
+  assert.equal(result.style, "suffix");
+  assert.equal(byField[""], 5);
+  assert.equal(byField.title, 10);
+
+  // 交错布局（title/content 互相穿插）时不能把 title 组插进 content 组，
+  // 回退到组内最远列。
+  const interleaved = analyzeLanguageGroups(
+    headersFrom(
+      "title_zh,title_en,content_zh,content_en,title_ft,content_ft",
+    ),
+    0,
+    resolver,
+  );
+  const iv = Object.fromEntries(
+    interleaved.groups.map((group) => [group.field, group.lastLanguageColumn]),
+  );
+  assert.equal(iv.title, 4);
+  assert.equal(iv.content, 5);
 });
 
 test("buildLanguageSuffixForSheet 沿用组内家族前缀", () => {
