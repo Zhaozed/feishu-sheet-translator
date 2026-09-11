@@ -3,6 +3,8 @@ import test from "node:test";
 import {
   analyzeLanguageGroups,
   buildLanguageHeader,
+  canonicalizeLanguageTag,
+  getChineseRegionVariant,
   buildLanguageSuffixForSheet,
   extractLanguageHeaderParts,
   extractLanguageTagFromHeader,
@@ -378,4 +380,98 @@ test("countColumnShift 计算已有列被新增列右移的位数", () => {
   assert.equal(countColumnShift([25, 49], 26), 1);
   assert.equal(countColumnShift([25, 49], 25), 1);
   assert.equal(countColumnShift([], 5), 0);
+});
+
+test("识别 Language:<标签> 冒号表头", () => {
+  const cases = {
+    "Language:zh-Hans": "zh-Hans",
+    "Language:zh-Hant": "zh-Hant",
+    "Language:zh-Hant-TW": "zh-TW",
+    "Language:zh-Hant-HK": "zh-HK",
+    "Language:en": "en",
+    "Language:pt": "pt",
+    "Language:pt-BR": "pt-BR",
+    "Language:th": "th",
+  };
+  for (const [header, expected] of Object.entries(cases)) {
+    assert.equal(
+      extractLanguageTagFromHeader(header),
+      expected,
+      `${header} 应解析为 ${expected}`,
+    );
+  }
+  // 冒号表头的字段前缀统一为 language，保证同一组
+  assert.equal(extractLanguageHeaderParts("Language:zh-Hans").field, "language");
+  assert.equal(extractLanguageHeaderParts("Language:zh-Hant-TW").field, "language");
+  assert.equal(extractLanguageHeaderParts("Language:en").field, "language");
+  // 写出 zh 的后缀不应把 zh 留在字段名里
+  assert.equal(extractLanguageHeaderParts("zh_hant").field, "");
+  assert.equal(extractLanguageHeaderParts("zh_hant_tw").field, "");
+  assert.equal(extractLanguageHeaderParts("title_zh").field, "title");
+  assert.equal(extractLanguageHeaderParts("title_ft_TW").field, "title");
+});
+
+test("冒号表头不会误判业务列", () => {
+  for (const header of ["说明:备注", "序号:1", "状态:id", "类型:type", "key:名称", ""]) {
+    assert.equal(extractLanguageTagFromHeader(header), null, `${header} 不应被识别为语言列`);
+  }
+});
+
+test("zh-Hant-TW 与 zh-TW 归一为同一语言标签", () => {
+  const cases = {
+    "zh-Hant-TW": "zh-TW",
+    "zh-hant-tw": "zh-TW",
+    "zh-Hant_TW": "zh-TW",
+    "zh-TW": "zh-TW",
+    "zh-Hant-HK": "zh-HK",
+    "zh-Hant-MO": "zh-MO",
+    "zh-Hant": "zh-Hant",
+    "zh-Hant-SG": "zh-Hant-SG",
+    "zh-Hans-CN": "zh-Hans",
+    "zh-Hans": "zh-Hans",
+    "zh-CN": "zh-CN",
+    "zh": "zh",
+    "nan-TW": "nan-TW",
+    en: "en",
+    "pt-BR": "pt-BR",
+  };
+  for (const [input, expected] of Object.entries(cases)) {
+    assert.equal(canonicalizeLanguageTag(input), expected, `${input} 应归一为 ${expected}`);
+  }
+  assert.equal(getChineseRegionVariant("zh-Hant-TW"), "TW");
+  assert.equal(getChineseRegionVariant("zh-TW"), "TW");
+  assert.equal(getChineseRegionVariant("zh-Hant-HK"), "HK");
+  assert.equal(getChineseRegionVariant("zh-Hant-MO"), "MO");
+  assert.equal(getChineseRegionVariant("zh-Hant"), null);
+  assert.equal(getChineseRegionVariant("nan-TW"), null);
+  assert.equal(getChineseRegionVariant("en"), null);
+});
+
+test("Language:* 表头整体识别为一个字段组", () => {
+  const headers = [
+    "功能版块", "说明", "key",
+    "Language:zh-Hans", "Language:en", "Language:fr", "Language:de",
+    "Language:es", "Language:it", "Language:ja", "Language:nl",
+    "Language:ar", "Language:ko", "Language:zh-Hant", "Language:ru",
+    "Language:pt", "Language:pl", "Language:zh-Hant-TW", "Language:sv",
+    "Language:tr", "Language:th",
+  ];
+  const { style, groups } = analyzeLanguageGroups(headers, 3, {
+    getLanguageTag: (header) => extractLanguageTagFromHeader(header),
+    isSourceLanguageTag,
+  });
+  assert.equal(style, "suffix");
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].field, "language");
+  assert.equal(groups[0].sourceColumn, 3);
+  assert.equal(groups[0].lastLanguageColumn, 20);
+  assert.deepEqual(
+    groups[0].columns.map((column) => column.index),
+    [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+  );
+  assert.deepEqual(
+    groups[0].columns.map((column) => column.tag),
+    ["en", "fr", "de", "es", "it", "ja", "nl", "ar", "ko", "zh-Hant", "ru",
+      "pt", "pl", "zh-TW", "sv", "tr", "th"],
+  );
 });

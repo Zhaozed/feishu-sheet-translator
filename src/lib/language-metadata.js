@@ -111,7 +111,7 @@ export function extractLanguageHeaderParts(header) {
     .toLowerCase();
   if (!text) return null;
   const tokens = text
-    .split(/[_\-\s/]+/)
+    .split(/[_\-\s/:：]+/)
     .map((token) => token.replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, ""))
     .filter(Boolean);
   if (tokens.length === 0) return null;
@@ -158,6 +158,15 @@ export function extractLanguageHeaderParts(header) {
     return null;
   }
 
+  // `zh` written out before a family alias, e.g. `Language:zh-Hant-TW` or
+  // `zh_hant`: the base `zh` is part of the language code, so it must not leak
+  // into the field prefix (otherwise `Language:zh-Hans` and `Language:en`
+  // would land in different field groups).
+  const beforeCode = tokens.length - codeTokenCount - 1;
+  if (beforeCode >= 0 && tokens[beforeCode] === "zh" && /^zh-/i.test(tag)) {
+    codeTokenCount += 1;
+  }
+
   return {
     field: tokens.slice(0, tokens.length - codeTokenCount).join("_"),
     tag,
@@ -171,7 +180,50 @@ export function extractLanguageHeaderParts(header) {
 // `name_ft`, `title_ft_TW`. Returns the tag, or null when the header does not
 // look like a language column.
 export function extractLanguageTagFromHeader(header) {
-  return extractLanguageHeaderParts(header)?.tag ?? null;
+  const tag = extractLanguageHeaderParts(header)?.tag ?? null;
+  return tag ? canonicalizeLanguageTag(tag) : null;
+}
+
+const ZH_SCRIPT_TOKENS = new Set(["hant", "hans"]);
+// Regions that already imply Traditional Chinese, so `zh-Hant-TW` and `zh-TW`
+// are the same language column.
+const ZH_TRADITIONAL_REGIONS = new Set(["tw", "hk", "mo"]);
+
+// Canonical form of a BCP 47 tag, used both to match an existing column and to
+// pick the model prompt. Chinese tags that spell out the script collapse onto
+// the region form already used across this codebase, so a user typing what the
+// header literally says (`zh-Hant-TW`) still hits the same column as `zh-TW`:
+//   zh-Hant-TW / zh-hant_tw -> zh-TW     zh-Hant-HK -> zh-HK
+//   zh-Hant-MO -> zh-MO                  zh-Hant    -> zh-Hant
+//   zh-Hans-CN / zh-Hans    -> zh-Hans   zh-tw      -> zh-TW
+// Non-Chinese tags are returned unchanged (all matching is case-insensitive).
+export function canonicalizeLanguageTag(tag) {
+  const raw = String(tag ?? "").trim();
+  if (!raw) return raw;
+  const parts = raw.toLowerCase().split(/[-_]/).filter(Boolean);
+  if (parts[0] !== "zh") return raw;
+  const script = parts.find((part) => ZH_SCRIPT_TOKENS.has(part));
+  const region = parts.find(
+    (part) => /^[a-z]{2}$/.test(part) && part !== "zh" && !ZH_SCRIPT_TOKENS.has(part),
+  );
+  const regionText = region ? region.toUpperCase() : "";
+  if (script === "hans") {
+    return !regionText || regionText === "CN" ? "zh-Hans" : `zh-Hans-${regionText}`;
+  }
+  if (script === "hant") {
+    if (!regionText) return "zh-Hant";
+    if (ZH_TRADITIONAL_REGIONS.has(region)) return `zh-${regionText}`;
+    return `zh-Hant-${regionText}`;
+  }
+  return regionText ? `zh-${regionText}` : raw;
+}
+
+// Region variant of a Chinese tag after canonicalization: "TW" / "HK" / "MO",
+// or null for non-Chinese tags and for script-only tags such as `zh-Hant`.
+export function getChineseRegionVariant(tag) {
+  const canonical = canonicalizeLanguageTag(tag).toLowerCase();
+  const match = canonical.match(/^zh-(tw|hk|mo)$/);
+  return match ? match[1].toUpperCase() : null;
 }
 
 // Infer the dominant language-column naming style of a sheet:

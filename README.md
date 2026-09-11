@@ -109,6 +109,7 @@
 
 - 带标签格式：`简体中文(语言标签zh-Hans)`、`English(语言标签en)`、`English-(en)`、`English (en)`。
 - 纯名称格式：`简体中文`、`English`、`French`、`瑞典语`、`泰语`、`意大利语` 等。
+- 冒号标签格式：`Language:zh-Hans`、`Language:en`、`Language:zh-Hant-TW`。冒号和全角冒号都算分隔符，`Language:` 前缀会被当作字段组名（该表所有 `Language:xx` 列同属一个字段组），标签部分按 BCP 47 解析：`Language:zh-Hant-TW` 与 `Language:zh-TW` 指向同一列。
 - 代码后缀格式：`title_zh`、`title_en`、`title_tr`、`subtitle_pt_br`、`name_ft` 等；单独的语言代码表头（`sv`、`tr`、`th`）也会按该语言识别。只要表头以 ISO 语言代码（`zh`、`en`、`tr`、`ja`、`ru`、`ko`、`ar`、`de`、`pl`、`pt`、`es`、`hr`、`sl`、`el`、`sv`、`he`、`it`、`fr`、`th` 等）作为后缀即可识别；`title_pt_br` 解析为 `pt-BR`，`title_ft` 解析为繁体中文，`title_zh` 解析为简体中文源语言列。`tw`/`hk`/`mo` 后缀解析为 `zh-TW`/`zh-HK`/`zh-MO`，`ft_TW`/`hant_HK` 等解析为对应地区繁体；`nan_tw` 解析为台語 `nan-TW`。
 
 ## 语言选择器键（rb_set_lan_*）
@@ -208,6 +209,54 @@ npm start
 ```
 
 普通用户无需记忆该格式。
+
+## 本地无界面运行（CLI）
+
+不打开飞书会话也能跑同一条“新增语种翻译”流水线，适合本地或远程服务不可用时直接处理整份文档：
+
+```bash
+# 预检：只扫描并打印将要处理的 Sheet、列、行数，不写入
+node src/index.js translate-locale \
+  --url "https://xxx.feishu.cn/wiki/xxxxxxxx" \
+  --name "繁體中文（台灣）" --tag zh-Hant-TW --dry-run
+
+# 正式执行（目标列已有译文时整列重译并覆盖）
+node src/index.js translate-locale \
+  --url "https://xxx.feishu.cn/wiki/xxxxxxxx" \
+  --name "繁體中文（台灣）" --tag zh-Hant-TW
+
+# 可选：只处理指定 Sheet、只跑每组前 N 行（小样验质量）
+node src/index.js translate-locale --url "..." --name "..." --tag zh-Hant-TW --sheet 8c9654 --limit 6
+```
+
+| 参数 | 必填 | 说明 |
+|---|---|---|
+| `--url` | 是 | 电子表格或 Wiki 链接 |
+| `--name` | 是 | 新列表头名称（目标列已存在时不会新建列） |
+| `--tag` | 是 | BCP 47 标签，如 `th`、`fr-CA`、`zh-Hant-TW` |
+| `--sheet` | 否 | 只处理指定 sheet_id |
+| `--limit N` | 否 | 每个字段组只翻译前 N 行，用于抽检译文质量 |
+| `--dry-run` | 否 | 只预检，不写入 |
+
+执行前会自动备份目标列原内容到 `data/backups/<表格token>-<sheetId>-<语言标签>-before.json`。CLI 与卡片走完全相同的预检、覆盖重译、写回和历史版本逻辑；权限不足时报错文案与卡片一致。
+
+## 繁体中文地区变体质检
+
+`zh-TW` / `zh-HK` / `zh-MO` 的译文在写入前会过一遍 `src/lib/chinese-variant-check.js`：
+
+- **简体字**：命中已用 OpenCC 校准的简体字表（`scripts/verify-simplified-chars.mjs` 生成，排除了型、底、店等简繁同形字）。
+- **粤语口语**：呢個、嘅、冇、咗、喺、而家、唔該 等标记词，只对 `zh-TW` 判错。
+- **地区用词**：軟件→軟體、網絡→網路、視頻→影片、默認→預設、服務器→伺服器、二維碼→QR Code、賬號→帳號、電郵→電子郵件 等对照表（`REGION_TERM_FIXES`），HK/MO 方向相反。
+
+命中问题时会带上具体缺陷做一次纠正重试（模型看到自己的初稿和缺陷清单）；重试后问题没有减少就沿用初稿并打日志，**不阻塞写入**。歧义词（如 文件、帳戶）故意不进对照表，避免误改。
+
+模型提示词侧的地区规范在 `src/index.js` 的 `CHINESE_VARIANT_INSTRUCTIONS`（TW/HK/MO 各一套），包含术语表、禁用大陆/港式用词、禁止台語与粤语口语、保持与源文一致的空格与标点、以及大陆产品黑话的落地译法（扫码登录→使用 QR Code 登入、用户画像→人像/形象、开小差类比喻保留语气但换成台湾存在的说法）。
+
+校验简体字表本身：
+
+```bash
+NODE_PATH=/tmp/opencc-verify/node_modules node scripts/verify-simplified-chars.mjs
+```
 
 ## 部署注意事项
 

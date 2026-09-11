@@ -3,3 +3,7 @@ node_modules/
 npm-debug.log*
 .DS_Store
 data/sheet-snapshots.json
+data/output/
+data/backups/
+.tmp/
+logs/
