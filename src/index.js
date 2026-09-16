@@ -144,6 +144,11 @@ const PLAIN_LANGUAGE_HEADERS = new Map(
     ar: ["Arabic", "阿拉伯语", "阿拉伯語", "阿拉伯"],
     ko: ["Korean", "韩语", "韓語", "朝鲜语", "朝鮮語", "韩"],
     "zh-Hant": ["繁体中文", "繁體中文", "繁体", "繁體", "繁体字", "繁體字", "中文(繁体)", "中文(繁體)", "Traditional Chinese"],
+    "zh-TW": [
+      "繁体中文-台湾", "繁体中文-台灣", "繁體中文-台湾", "繁體中文-台灣",
+      "繁体中文(台湾)", "繁体中文(台灣)", "繁體中文(台湾)", "繁體中文(台灣)",
+      "中文(繁体-台湾)", "中文(繁體-台灣)", "Traditional Chinese (Taiwan)",
+    ],
     ru: ["Russian", "俄语", "俄語", "俄"],
     pt: ["Portuguese", "葡萄牙语", "葡萄牙語", "葡萄牙", "葡"],
     pl: ["Polish", "波兰语", "波蘭語", "波兰", "波"],
@@ -2834,6 +2839,20 @@ async function prepareDocumentLocaleTranslation(
   const sheets = (await querySheets(spreadsheetToken)).sort(
     (a, b) => (a.index ?? 0) - (b.index ?? 0),
   );
+  if (isCliRun && spreadsheetCommand.requestedSheetId) {
+    // CLI 的 --sheet <sheetId> 只处理指定 Sheet（README 已声明该参数；
+    // 卡片“新增语种翻译”仍保持整份文档扫描）。
+    const matched = sheets.filter(
+      (sheet) => sheet.sheet_id === spreadsheetCommand.requestedSheetId,
+    );
+    if (matched.length === 0) {
+      throw new Error(
+        `没有找到指定 Sheet（${spreadsheetCommand.requestedSheetId}），请检查 sheet_id 是否正确。`,
+      );
+    }
+    sheets.length = 0;
+    sheets.push(...matched);
+  }
   const scanResults = await mapWithConcurrency(
     sheets,
     SHEET_SCAN_CONCURRENCY,
@@ -3882,9 +3901,205 @@ function describeDocumentTask(documentTask) {
   return lines.join("\n");
 }
 
+// ---- Headless CLI: unify-zh-hant -------------------------------------------
+// 把每个 Sheet 的「粤语列」(zh-Hant / Cantonese) 统一为「繁体中文-普通话」：
+// 1) 直接复制「台湾繁体列」(zh-TW) 内容到粤语列；
+// 2) 台湾繁体列本身仍不合格的行（粤语口语/简体字等）用 AI 重译为台湾书面
+//    中文，并同时回填两列，保证两列最终内容一致。
+// 用法：node src/index.js unify-zh-hant --url <链接> [--sheet <sheetId>] [--dry-run]
+
+const ZH_HANT_UNIFY_MAX_ROWS = 10000;
+const ZH_HANT_UNIFY_SKIP_SOURCE = /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i;
+
+// 把一个列头归到三个角色之一：粤语列("hant") / 台湾繁体列("tw") / 其他("")。
+function classifyZhColumn(header) {
+  const text = normalizeCell(header);
+  const tag = getLanguageTag(text);
+  if (tag) {
+    const normalized = tag.toLowerCase();
+    if (normalized === "yue" || normalized === "zh-hant") return "hant";
+    if (normalized === "zh-tw") return "tw";
+    return "";
+  }
+  const compact = normalizeLanguageHeader(text);
+  if (compact.includes("台湾") || compact.includes("台灣")) return "tw";
+  if (compact.includes("粤") || compact.includes("粵") || /cantonese/i.test(text)) return "hant";
+  if (compact.includes("繁体中文") || compact.includes("繁體中文")) return "hant";
+  return "";
+}
+
+async function unifyZhHantSheet(spreadsheetToken, sheet, dryRun) {
+  const sheetId = sheet.sheet_id;
+  const title = sheet.title ?? sheetId;
+  const headerRows = await readRange(
+    spreadsheetToken,
+    `${sheetId}!A1:${MAX_COLUMNS_RANGE}${HEADER_SCAN_ROW_COUNT}`,
+  );
+
+  let headerRowNumber = 0;
+  let hantIdx = -1;
+  let twIdx = -1;
+  let srcIdx = -1;
+  for (let index = 0; index < headerRows.length; index += 1) {
+    const row = headerRows[index] ?? [];
+    const kinds = row.map(classifyZhColumn);
+    if (kinds.includes("hant") && kinds.includes("tw")) {
+      headerRowNumber = index + 1;
+      hantIdx = kinds.indexOf("hant");
+      twIdx = kinds.lastIndexOf("tw");
+      srcIdx = row.findIndex((header) =>
+        isSourceLanguageTag(getLanguageTag(header)),
+      );
+      break;
+    }
+  }
+  if (!headerRowNumber || twIdx < 0 || hantIdx < 0) {
+    return { sheetId, title, skipped: "未找到粤语列与台湾繁体列，跳过", copies: 0, twFixes: 0 };
+  }
+
+  const rowCount = Math.min(
+    sheet.grid_properties?.row_count ?? sheet.row_count ?? 1000,
+    ZH_HANT_UNIFY_MAX_ROWS,
+  );
+  if (rowCount <= headerRowNumber) {
+    return { sheetId, title, skipped: "无数据行", copies: 0, twFixes: 0 };
+  }
+  const rows = await readRowsInChunks(
+    spreadsheetToken,
+    sheetId,
+    headerRowNumber + 1,
+    rowCount,
+    "A",
+    columnIndexToLetters(Math.max(hantIdx, twIdx, srcIdx)),
+  );
+
+  const copies = []; // 台湾列 -> 粤语列 的纯复制
+  const twFixBySource = new Map(); // 台湾列本身不合格，需 AI 重译并回填两列
+  for (let offset = 0; offset < rows.length; offset += 1) {
+    const row = rows[offset] ?? [];
+    const rowNumber = headerRowNumber + 1 + offset;
+    const hantValue = normalizeCell(row[hantIdx]);
+    const twValue = normalizeCell(row[twIdx]);
+    const sourceValue = srcIdx >= 0 ? normalizeCell(row[srcIdx]) : "";
+    if (!twValue && !hantValue) continue;
+    if (ZH_HANT_UNIFY_SKIP_SOURCE.test(sourceValue)) continue; // BCP47 标签元数据行
+    if (twValue && twValue !== hantValue) {
+      copies.push({ rowNumber, value: twValue });
+    }
+    if (!twValue) continue;
+    // 特殊语言显示行（如语言自显名"简体中文"）按表内说明/键名保持不翻译，跳过质检。
+    const note = normalizeCell(row[1]);
+    const keyValue = normalizeCell(row[2]);
+    if (note.includes("不翻译") || note.includes("特殊语言") || /^rb_set_lan_/i.test(keyValue)) continue;
+    const issues = findChineseVariantIssues(twValue, "TW");
+    if (issues.length > 0) {
+      twFixBySource.set(sourceValue || twValue, {
+        rowNumber,
+        sourceValue,
+        twValue,
+        issues,
+      });
+    }
+  }
+  const twFixList = Array.from(twFixBySource.values());
+
+  if (dryRun) {
+    console.log(
+      `\n[${title}] 粤语列=${columnIndexToLetters(hantIdx)} 台湾列=${columnIndexToLetters(twIdx)} 数据行=${rows.length} ` +
+        `复制=${copies.length} AI重译=${twFixList.length}`,
+    );
+    for (const fix of twFixList) {
+      console.log(
+        `    #${fix.rowNumber} 源=${fix.sourceValue.slice(0, 26)} 问题=${fix.issues.join("；")}`,
+      );
+    }
+    return { sheetId, title, skipped: "", copies: copies.length, twFixes: twFixList.length };
+  }
+
+  if (copies.length > 0) {
+    await backupColumnBeforeOverwrite({
+      spreadsheetToken,
+      sheetId,
+      column: columnIndexToLetters(hantIdx),
+      firstRow: headerRowNumber + 1,
+      lastRow: rowCount,
+      languageTag: "zh-Hant-unify-before",
+    });
+    const valueRanges = copies.map((copy) => ({
+      range: `${sheetId}!${columnIndexToLetters(hantIdx)}${copy.rowNumber}:${columnIndexToLetters(hantIdx)}${copy.rowNumber}`,
+      values: [[copy.value]],
+    }));
+    await writeRangesInChunks(spreadsheetToken, valueRanges);
+    console.log(`[zh-Hant 统一] ${title}：复制台湾列 -> 粤语列 ${copies.length} 行`);
+  }
+
+  const fixRanges = [];
+  await mapWithConcurrency(
+    twFixList,
+    TRANSLATION_CONCURRENCY,
+    async (fix) => {
+      let translated;
+      try {
+        translated = await translateText(
+          fix.sourceValue && fix.sourceValue !== fix.twValue ? fix.sourceValue : fix.twValue,
+          "zh-TW",
+        );
+      } catch (error) {
+        console.error(`[zh-Hant 统一] 第${fix.rowNumber}行重译失败：${formatFeishuError(error)}`);
+        return;
+      }
+      fixRanges.push(
+        { range: `${sheetId}!${columnIndexToLetters(hantIdx)}${fix.rowNumber}:${columnIndexToLetters(hantIdx)}${fix.rowNumber}`, values: [[translated]] },
+        { range: `${sheetId}!${columnIndexToLetters(twIdx)}${fix.rowNumber}:${columnIndexToLetters(twIdx)}${fix.rowNumber}`, values: [[translated]] },
+      );
+      console.log(`[zh-Hant 统一] ${title} #${fix.rowNumber} 重译：${translated.slice(0, 70)}`);
+    },
+  );
+  if (fixRanges.length > 0) {
+    await writeRangesInChunks(spreadsheetToken, fixRanges);
+    console.log(`[zh-Hant 统一] ${title}：回填两列 ${fixRanges.length / 2} 行`);
+  }
+
+  return { sheetId, title, skipped: "", copies: copies.length, twFixes: twFixList.length };
+}
+
+async function runZhHantUnify(spreadsheetCommand, requestedSheetId, dryRun) {
+  const spreadsheetToken = await resolveSpreadsheetToken(
+    spreadsheetCommand.resourceType,
+    spreadsheetCommand.resourceToken,
+  );
+  const sheets = await querySheets(spreadsheetToken);
+  const targets = requestedSheetId
+    ? sheets.filter((sheet) => sheet.sheet_id === requestedSheetId)
+    : sheets;
+  if (targets.length === 0) {
+    throw new Error("没有找到待处理的 Sheet。");
+  }
+  const results = [];
+  for (const sheet of targets) {
+    results.push(await unifyZhHantSheet(spreadsheetToken, sheet, dryRun));
+  }
+  const processed = results.filter((result) => !result.skipped);
+  const copied = processed.reduce((sum, result) => sum + result.copies, 0);
+  const fixed = processed.reduce((sum, result) => sum + result.twFixes, 0);
+  console.log(
+    `\n[zh-Hant 统一完成] 处理 Sheet=${processed.length} 复制行=${copied} AI重译行=${fixed}` +
+      `${dryRun ? "（dry-run：仅预检，未写入）" : ""}`,
+  );
+}
+
 async function runCliCommand(command, args) {
+  if (command === "unify-zh-hant") {
+    const url = readCliFlag(args, "url");
+    const requestedSheetId = readCliFlag(args, "sheet") || undefined;
+    const dryRun = args.includes("--dry-run");
+    if (!url) throw new Error("缺少 --url <飞书电子表格或 Wiki 链接>。");
+    const spreadsheetCommand = parseSpreadsheetUrl(url);
+    await runZhHantUnify(spreadsheetCommand, requestedSheetId, dryRun);
+    return;
+  }
   if (command !== "translate-locale") {
-    throw new Error(`未知命令“${command}”。当前支持：translate-locale。`);
+    throw new Error(`未知命令“${command}”。当前支持：translate-locale、unify-zh-hant。`);
   }
   const url = readCliFlag(args, "url");
   const languageName = readCliFlag(args, "name");

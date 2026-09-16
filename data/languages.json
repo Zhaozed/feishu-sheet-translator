@@ -5,7 +5,8 @@
     "sheetValue": "Th",
     "modelLanguage": "泰语",
     "aliases": [
-      "泰语"
+      "泰语",
+      "Thai"
     ]
   },
   {
@@ -21,7 +22,120 @@
     "tag": "zh-TW",
     "modelLanguage": "繁體中文（台灣）",
     "aliases": [
-      "繁體中文（台灣）"
+      "繁體中文（台灣）",
+      "繁体中文-台湾"
+    ]
+  },
+  {
+    "name": "English",
+    "tag": "en",
+    "modelLanguage": "English",
+    "aliases": [
+      "English"
+    ]
+  },
+  {
+    "name": "French",
+    "tag": "fr",
+    "modelLanguage": "French",
+    "aliases": [
+      "French"
+    ]
+  },
+  {
+    "name": "German",
+    "tag": "de",
+    "modelLanguage": "German",
+    "aliases": [
+      "German"
+    ]
+  },
+  {
+    "name": "Spanish",
+    "tag": "es",
+    "modelLanguage": "Spanish",
+    "aliases": [
+      "Spanish"
+    ]
+  },
+  {
+    "name": "Italian",
+    "tag": "it",
+    "modelLanguage": "Italian",
+    "aliases": [
+      "Italian"
+    ]
+  },
+  {
+    "name": "Japanese",
+    "tag": "ja",
+    "modelLanguage": "Japanese",
+    "aliases": [
+      "Japanese"
+    ]
+  },
+  {
+    "name": "Dutch",
+    "tag": "nl",
+    "modelLanguage": "Dutch",
+    "aliases": [
+      "Dutch"
+    ]
+  },
+  {
+    "name": "Arabic",
+    "tag": "ar",
+    "modelLanguage": "Arabic",
+    "aliases": [
+      "Arabic"
+    ]
+  },
+  {
+    "name": "繁体中文",
+    "tag": "zh-Hant",
+    "modelLanguage": "繁体中文",
+    "aliases": [
+      "繁体中文"
+    ]
+  },
+  {
+    "name": "Russian",
+    "tag": "ru",
+    "modelLanguage": "Russian",
+    "aliases": [
+      "Russian"
+    ]
+  },
+  {
+    "name": "Portuguese",
+    "tag": "pt",
+    "modelLanguage": "Portuguese",
+    "aliases": [
+      "Portuguese"
+    ]
+  },
+  {
+    "name": "Polish",
+    "tag": "pl",
+    "modelLanguage": "Polish",
+    "aliases": [
+      "Polish"
+    ]
+  },
+  {
+    "name": "Swedish",
+    "tag": "sv",
+    "modelLanguage": "Swedish",
+    "aliases": [
+      "Swedish"
+    ]
+  },
+  {
+    "name": "Turkish",
+    "tag": "tr",
+    "modelLanguage": "Turkish",
+    "aliases": [
+      "Turkish"
     ]
   }
 ]
