@@ -23,5 +23,13 @@
     "aliases": [
       "繁體中文（台灣）"
     ]
+  },
+  {
+    "name": "希腊语",
+    "tag": "el",
+    "modelLanguage": "希腊语",
+    "aliases": [
+      "希腊语"
+    ]
   }
 ]
