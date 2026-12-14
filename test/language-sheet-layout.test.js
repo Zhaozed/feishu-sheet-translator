@@ -144,3 +144,8 @@ test("重复分类文案只生成一次译文，回填时仍保留每个原始�
   assert.deepEqual(jobs[0].jobs.map((job) => job.rowNumber), [2, 3]);
   assert.equal(jobs[1].representative.columnIndex, 2);
 });
+
+test("按语种分表时同中文不同英文不能共享译文", () => {
+  const jobs = ["Open", "Turn on"].map(englishSource => ({sourceText: "打开", englishSource, columnIndex: 2}));
+  assert.equal(groupTranslationJobs(jobs).length, 2);
+});

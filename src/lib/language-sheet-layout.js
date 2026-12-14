@@ -175,6 +175,7 @@ export function groupTranslationJobs(jobs) {
     const key = JSON.stringify([
       job.columnIndex,
       job.sourceText,
+      job.englishSource,
       job.deterministicValue ?? "",
     ]);
     const group = groups.get(key);

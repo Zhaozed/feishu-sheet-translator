@@ -121,3 +121,16 @@ test("omits matches without usable English and locale references", () => {
   });
   assert.equal(context, "");
 });
+
+test("小语种只按英文匹配术语，不携带旧中文或同 key 的旧含义", () => {
+  const headers = ["Win-key", "zh-Hans", "en", "cs"];
+  const context = buildTranslationReferenceContext({
+    referenceTitle: "Desktop", headers, rows: [headers,
+      ["key", "旧文案", "Work management", "Old translation"],
+      ["other", "工作管理", "Workspace", "Pracovní prostor"]],
+    headerRowNumber: 1, sourceText: "Open Workspace", rowKey: "key",
+    englishInput: true, languageTag: "cs", getLanguageTag: h => h,
+  });
+  assert.match(context, /Pracovní prostor/);
+  assert.doesNotMatch(context, /工作管理|旧文案|Work management|Old translation/);
+});
